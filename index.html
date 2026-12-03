@@ -80,6 +80,16 @@
         .lab-badge.diff-Medium { color: #fde68a; border-color: #854d0e; }
         .lab-badge.diff-Hard { color: #fca5a5; border-color: #7f1d1d; }
         .lab-badge.trouble { color: #fdba74; border-color: #9a3412; background: rgba(251,146,60,0.08); }
+        .diagram-panel { margin-top: 14px; border: 1px solid var(--border); border-radius: 10px; background: #0f172a; overflow: hidden; }
+        .diagram-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--border); font-size: 0.85rem; font-weight: 600; color: #93c5fd; }
+        .diagram-head small { color: var(--text-muted); font-weight: 400; }
+        .diagram-toggle { background: transparent; border: 1px solid var(--border); color: var(--text-muted); border-radius: 6px; padding: 3px 10px; font-size: 0.75rem; cursor: pointer; font-family: inherit; }
+        .diagram-toggle:hover { color: #e2e8f0; }
+        .diagram-body { overflow-x: auto; padding: 4px 8px 0; }
+        .diagram-body svg { min-width: 560px; display: block; }
+        @media (max-width: 800px) { .diagram-body::before { content: 'Swipe sideways to see the whole diagram \2192'; display: block; font-size: 0.72rem; color: var(--text-muted); padding: 4px 6px 0; position: sticky; left: 6px; } }
+        .diagram-notes { padding: 4px 14px 10px; font-size: 0.8rem; color: var(--text-muted); line-height: 1.5; }
+        .diagram-tip { color: #67e8f9; margin-top: 3px; }
         .lab-badge.multi { color: #67e8f9; border-color: #155e75; background: rgba(34,211,238,0.08); }
         .device-tabs { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 12px; background: #0f172a; border-bottom: 1px solid var(--border); }
         .device-tab { background: #1e293b; color: var(--text-muted); border: 1px solid var(--border); border-radius: 6px; padding: 5px 12px; font-size: 0.78rem; cursor: pointer; font-family: inherit; }
@@ -217,7 +227,7 @@
         <div id="labs-tab" class="hidden">
         <section id="lab-menu-view" class="card">
             <h2>CLI Practice Labs</h2>
-            <p style="color: var(--text-muted); margin-top: 5px;">A real (simulated) Cisco IOS terminal. Type actual commands — abbreviations work, just like the real CLI, and typing <code>?</code> at any point lists every valid command for where you are (e.g. "sh?" or "switchport trunk ?" filters it further, exactly like real IOS). Grading checks the resulting device configuration, not exact command text, so there's more than one valid way to pass each lab. Click any objective to reveal both <strong>how</strong> to do it and <strong>why</strong> it matters. The 🔧 <strong>Troubleshooting</strong> labs start from an already-configured device with a hidden bug — diagnose and fix it, exam-ticket style. The 🔀 <strong>multi-router</strong> OSPF labs give you a tab per router, and the simulator works out neighbors, DR/BDR roles, routes and ping from your actual configurations, so <code>show ip ospf neighbor</code>, <code>show ip route</code> and <code>ping</code> behave like the real thing.</p>
+            <p style="color: var(--text-muted); margin-top: 5px;">A real (simulated) Cisco IOS terminal. Type actual commands — abbreviations work, just like the real CLI, and typing <code>?</code> at any point lists every valid command for where you are (e.g. "sh?" or "switchport trunk ?" filters it further, exactly like real IOS). Grading checks the resulting device configuration, not exact command text, so there's more than one valid way to pass each lab. Click any objective to reveal both <strong>how</strong> to do it and <strong>why</strong> it matters. The 🔧 <strong>Troubleshooting</strong> labs start from an already-configured device with a hidden bug — diagnose and fix it, exam-ticket style. Every lab opens with a 🗺 <strong>topology diagram</strong> (devices, ports, addresses, VLANs, ACL/NAT/HSRP tags). The 🔀 <strong>multi-router</strong> OSPF labs give you a tab per router, and the simulator works out neighbors, DR/BDR roles, routes and ping from your actual configurations, so <code>show ip ospf neighbor</code>, <code>show ip route</code> and <code>ping</code> behave like the real thing.</p>
             <div id="lab-filter-bar" class="top-tabs" style="margin: 15px 0 0 0; justify-content: flex-start;">
                 <button class="top-tab-btn active" data-filter="all" onclick="filterLabs('all')">All (<span id="count-all"></span>)</button>
                 <button class="top-tab-btn" data-filter="Easy" onclick="filterLabs('Easy')">Easy (<span id="count-easy"></span>)</button>
@@ -233,6 +243,12 @@
                     <span id="lab-title-display" style="font-weight: bold; color: #60a5fa;">Lab</span>
                 </div>
                 <button class="btn btn-secondary" onclick="backToLabMenu()">← Back to Labs</button>
+            </div>
+
+            <div id="lab-diagram-panel" class="diagram-panel hidden">
+                <div class="diagram-head"><span>🗺 Topology <small id="diagram-hint"></small></span><button id="diagram-toggle" class="diagram-toggle" onclick="toggleDiagram()">Hide</button></div>
+                <div id="lab-diagram-body" class="diagram-body"></div>
+                <div id="lab-diagram-notes" class="diagram-notes"></div>
             </div>
 
             <div class="lab-workspace" style="margin-top: 18px;">
@@ -5289,6 +5305,1199 @@ buildMultiLab({
   if (typeof CLARITY_REPORT !== 'undefined') CLARITY_REPORT.unmatched = unmatched;
 })();
 
+// ===== Topology diagrams =====
+// ============================================================
+// Topology diagrams. A lab's diagram is written in a small text format and
+// drawn as SVG (a pure string builder, so it also runs under Node for checks).
+//
+//   dev   <id> <router|switch|l3> [@x,y] | Label          a device
+//   link  <A> <if> [ip] - <B> <if> [ip] [~trunk|~bundle|~tunnel] | label     device to device
+//   stub  <A> <if> <ip|-> <kind> [@x,y] [#vlan] [~style] | label    a network, host or cloud on a port
+//   badge <A> <if> | text                                    a tag on a port (ACL, NAT, HSRP ...)
+//   note  text                                               a caption shown under the diagram
+//
+// kinds: lan pc server isp inet switch router phone rogue unused cloud loop
+// A "-" for an interface or address means "none".
+// ============================================================
+const TOPO_W = 900, TOPO_H = 440;
+const TOPO_PALETTE = ['#38bdf8', '#4ade80', '#fbbf24', '#f472b6', '#a78bfa', '#fb923c', '#2dd4bf', '#f87171'];
+const TOPO_HALF = { router: [27, 27], switch: [32, 17], l3: [32, 17], pc: [17, 16], lan: [54, 25], server: [17, 20], isp: [50, 28], inet: [50, 28], cloud: [50, 28], phone: [15, 10], rogue: [17, 20], unused: [17, 17], loop: [18, 18] };
+function topoHalf(type) { return TOPO_HALF[type] || [22, 22]; }
+function topoEdge(type, ux, uy) {   // distance from the centre of an icon to its border along (ux,uy)
+  const h = topoHalf(type);
+  const a = Math.abs(ux) < 1e-6 ? 1e9 : h[0] / Math.abs(ux), b = Math.abs(uy) < 1e-6 ? 1e9 : h[1] / Math.abs(uy);
+  return Math.min(a, b) + 5;
+}
+
+function parseTopology(text) {
+  const spec = { devs: [], links: [], stubs: [], badges: [], notes: [], vlans: [] };
+  const byId = {};
+  const guess = id => (/^(SW|DSW|ASW|ACC|CAP|SNOOP|PSEC|ECH|VOICE|SEC|DS)/i.test(id) ? 'switch' : (/^L3/i.test(id) ? 'l3' : 'router'));
+  const dev = (id, type, label, pos) => {
+    if (!byId[id]) { byId[id] = { id: id, type: type || guess(id), label: label || id, pos: pos || null }; spec.devs.push(byId[id]); }
+    else { if (type) byId[id].type = type; if (label) byId[id].label = label; if (pos) byId[id].pos = pos; }
+    return byId[id];
+  };
+  const vlanIdx = v => { let i = spec.vlans.indexOf(v); if (i < 0) { spec.vlans.push(v); i = spec.vlans.length - 1; } return i; };
+  const declared = {};
+  text.split('\n').forEach(raw => { const m = raw.trim().match(/^dev\s+(\S+)/); if (m) declared[m[1]] = true; });
+  text.split('\n').forEach(raw => {
+    const line = raw.trim();
+    if (!line || line[0] === '#') return;
+    if (/^note\s/.test(line)) { spec.notes.push(line.slice(5).trim()); return; }
+    const bar = line.indexOf('|');
+    const head = (bar < 0 ? line : line.slice(0, bar)).trim();
+    const label = bar < 0 ? '' : line.slice(bar + 1).trim();
+    let toks = head.split(/\s+/);
+    const cmd = toks.shift();
+    let pos = null, vlan = null, style = null;
+    toks = toks.filter(t => {
+      if (t[0] === '@') { const p = t.slice(1).split(','); pos = [parseFloat(p[0]), parseFloat(p[1])]; return false; }
+      if (t[0] === '#') { vlan = t.slice(1); return false; }
+      if (t[0] === '~') { style = t.slice(1); return false; }
+      return true;
+    });
+    if (cmd === 'dev') dev(toks[0], toks[1], label, pos);
+    else if (cmd === 'link') {
+      // the separator is the '-' that is followed by a declared device (a '-' can also mean "no port")
+      let d = -1;
+      for (let q = 1; q < toks.length - 1; q++) { if (toks[q] === '-' && declared[toks[q + 1]]) { d = q; break; } }
+      if (d < 0) d = toks.indexOf('-');
+      const L = toks.slice(0, d), R = toks.slice(d + 1);
+      dev(L[0]); dev(R[0]);
+      spec.links.push({ a: L[0], ai: L[1] === '-' ? '' : L[1], aip: L[2] || '', b: R[0], bi: R[1] === '-' ? '' : R[1], bip: R[2] || '', style: style, label: label });
+    } else if (cmd === 'stub') {
+      dev(toks[0]);
+      const s = { dev: toks[0], i: toks[1] === '-' ? '' : toks[1], ip: toks[2] === '-' ? '' : toks[2], kind: toks[3], label: label, pos: pos, vlan: vlan, style: style };
+      if (vlan) s.color = TOPO_PALETTE[vlanIdx(vlan) % TOPO_PALETTE.length];
+      spec.stubs.push(s);
+    } else if (cmd === 'badge') spec.badges.push({ dev: toks[0], i: toks[1] === '-' ? '' : toks[1], text: label });
+  });
+  return spec;
+}
+
+function topoWrap(s, n) {
+  const words = String(s || '').split(/\s+/).filter(Boolean), lines = []; let cur = '';
+  words.forEach(w => { if ((cur + ' ' + w).trim().length > n && cur) { lines.push(cur); cur = w; } else cur = (cur + ' ' + w).trim(); });
+  if (cur) lines.push(cur);
+  return lines.slice(0, 4);
+}
+function topoEsc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+
+function topoLayout(spec) {
+  const N = spec.devs.length, cx = TOPO_W / 2, cy = TOPO_H / 2 + 5;
+  const defaults = { 1: [[cx, cy]], 2: [[290, cy], [610, cy]], 3: [[450, 130], [260, 320], [640, 320]], 4: [[290, 140], [610, 140], [290, 320], [610, 320]] };
+  spec.devs.forEach((d, i) => {
+    if (!d.pos) d.pos = (defaults[N] && defaults[N][i]) || [cx + 280 * Math.cos(i / N * 6.283), cy + 150 * Math.sin(i / N * 6.283)];
+    d.x = d.pos[0]; d.y = d.pos[1];
+  });
+  const byDev = {};
+  spec.stubs.forEach(s => { (byDev[s.dev] = byDev[s.dev] || []).push(s); });
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  spec.devs.forEach(d => {
+    const list = byDev[d.id] || [];
+    list.forEach((s, k) => {
+      if (s.pos) { s.x = s.pos[0]; s.y = s.pos[1]; return; }
+      let ang;
+      if (N === 1) ang = (180 + k * 360 / list.length) * Math.PI / 180, s.x = clamp(cx + 330 * Math.cos(ang), 80, TOPO_W - 80), s.y = clamp(cy + 150 * Math.sin(ang), 60, TOPO_H - 60);
+      else {
+        const dx = d.x - cx, dy = d.y - cy;
+        const base = (Math.abs(dx) < 1 && Math.abs(dy) < 1) ? Math.PI / 2 : Math.atan2(dy, dx);
+        ang = base + (k - (list.length - 1) / 2) * 0.85;
+        s.x = clamp(d.x + 170 * Math.cos(ang), 70, TOPO_W - 70); s.y = clamp(d.y + 120 * Math.sin(ang), 55, TOPO_H - 55);
+      }
+    });
+  });
+  return spec;
+}
+
+function topoIcon(type, color) {
+  const st = 'stroke-linecap="round"';
+  switch (type) {
+    case 'router':
+      return '<circle r="26" fill="#10243f" stroke="#60a5fa" stroke-width="2.5"/><g stroke="#93c5fd" stroke-width="2" ' + st + ' fill="none"><path d="M-14 0H14M9 -5l5 5-5 5M-9 -5l-5 5 5 5"/><path d="M0 -14V14M-5 -9l5 -5 5 5M-5 9l5 5 5 -5"/></g>';
+    case 'switch':
+      return '<rect x="-32" y="-17" width="64" height="34" rx="6" fill="#0f2a22" stroke="#34d399" stroke-width="2.5"/><g stroke="#6ee7b7" stroke-width="2" ' + st + ' fill="none"><path d="M-18 -5H18M13 -9l5 4-5 4M-18 6H18M-13 2l-5 4 5 4"/></g>';
+    case 'l3':
+      return '<rect x="-32" y="-17" width="64" height="34" rx="6" fill="#2a1f0f" stroke="#fbbf24" stroke-width="2.5"/><g stroke="#fcd34d" stroke-width="2" ' + st + ' fill="none"><path d="M-18 -5H18M13 -9l5 4-5 4M-18 6H18M-13 2l-5 4 5 4"/></g><circle cx="26" cy="-17" r="5" fill="#fbbf24"/>';
+    case 'pc':
+      return '<rect x="-17" y="-14" width="34" height="23" rx="3" fill="#1e293b" stroke="' + (color || '#94a3b8') + '" stroke-width="2.5"/><path d="M-8 15H8M0 9v6" stroke="' + (color || '#94a3b8') + '" stroke-width="2.5" ' + st + '/>';
+    case 'phone':
+      return '<rect x="-15" y="-10" width="30" height="20" rx="4" fill="#1e293b" stroke="' + (color || '#a78bfa') + '" stroke-width="2.5"/><path d="M-8 -4h16M-8 2h16" stroke="' + (color || '#a78bfa') + '" stroke-width="2" ' + st + '/>';
+    case 'server': case 'rogue': {
+      const c = type === 'rogue' ? '#f87171' : (color || '#cbd5e1');
+      return '<g fill="#1e293b" stroke="' + c + '" stroke-width="2.2"><rect x="-17" y="-20" width="34" height="11" rx="2"/><rect x="-17" y="-6" width="34" height="11" rx="2"/><rect x="-17" y="8" width="34" height="11" rx="2"/></g><g fill="' + c + '"><circle cx="-10" cy="-14.5" r="1.8"/><circle cx="-10" cy="-0.5" r="1.8"/><circle cx="-10" cy="13.5" r="1.8"/></g>' + (type === 'rogue' ? '<path d="M-22 -24L22 24" stroke="#f87171" stroke-width="2" stroke-dasharray="4 3"/>' : '');
+    }
+    case 'lan': {
+      const c = color || '#64748b';
+      let m = '';
+      [-30, 0, 30].forEach(x => { m += '<rect x="' + (x - 9) + '" y="-12" width="18" height="12" rx="2" fill="#1e293b" stroke="' + c + '" stroke-width="2"/><path d="M' + (x - 4) + ' 5h8" stroke="' + c + '" stroke-width="2"/>'; });
+      return '<rect x="-54" y="-25" width="108" height="50" rx="12" fill="#0b1220" stroke="' + c + '" stroke-width="2" stroke-dasharray="5 3"/>' + m;
+    }
+    case 'isp': case 'inet': case 'cloud':
+      return '<g fill="#162338" stroke="#64748b" stroke-width="2"><circle cx="-20" cy="4" r="15"/><circle cx="0" cy="-8" r="20"/><circle cx="22" cy="4" r="15"/><rect x="-20" y="2" width="42" height="17"/></g><g fill="#162338"><circle cx="-20" cy="4" r="13"/><circle cx="0" cy="-8" r="18"/><circle cx="22" cy="4" r="13"/><rect x="-20" y="0" width="42" height="17"/></g>';
+    case 'loop':
+      return '<circle r="17" fill="#10243f" stroke="#60a5fa" stroke-width="2"/><path d="M-8 2a8 8 0 1 1 3 6M-8 2l-3 -4M-8 2l5 -1" fill="none" stroke="#93c5fd" stroke-width="2" stroke-linecap="round"/>';
+    case 'unused':
+      return '<circle r="17" fill="none" stroke="#64748b" stroke-width="2" stroke-dasharray="4 3"/><path d="M-8 -8L8 8M8 -8L-8 8" stroke="#64748b" stroke-width="2.5" ' + st + '/>';
+    default: return '<circle r="20" fill="#1e293b" stroke="#94a3b8" stroke-width="2"/>';
+  }
+}
+
+function topologySvg(text, opts) {
+  opts = opts || {};
+  const spec = topoLayout(typeof text === 'string' ? parseTopology(text) : text);
+  const dmap = {}; spec.devs.forEach(d => { dmap[d.id] = d; });
+  // crop the viewBox vertically to the content (the horizontal scale stays constant)
+  let y0 = 1e9, y1 = -1e9;
+  const grow = (y, hh, lines) => { y0 = Math.min(y0, y - hh - 12); y1 = Math.max(y1, y + hh + 16 + (lines || 0) * 13.5 + 6); };
+  spec.devs.forEach(d => grow(d.y, topoHalf(d.type)[1] + 8, 1));
+  spec.stubs.forEach(s => {
+    const nl = Math.min(4, topoWrap(s.label, 22).length);
+    if (s.y < dmap[s.dev].y - 45) { y0 = Math.min(y0, s.y - topoHalf(s.kind)[1] - 12 - nl * 13.5 - 10); y1 = Math.max(y1, s.y + topoHalf(s.kind)[1] + 14); }
+    else grow(s.y, topoHalf(s.kind)[1], nl);
+  });
+  y0 = Math.max(-80, y0 - 14); y1 = Math.min(TOPO_H + 40, y1 + 14);
+  if (y1 - y0 < 190) { const m = (y0 + y1) / 2; y0 = m - 95; y1 = m + 95; }
+  let svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 ' + Math.round(y0) + ' ' + TOPO_W + ' ' + Math.round(y1 - y0) + '" role="img" aria-label="Network topology" style="width:100%;height:auto;font-family:inherit">';
+  svg += '<style>.tl{stroke:#64748b;stroke-width:2.5;fill:none}.tl.trunk{stroke:#38bdf8;stroke-width:4.5}.tl.tunnel{stroke:#c084fc;stroke-dasharray:7 5;stroke-width:3}.tl.bundle{stroke:#64748b;stroke-width:2.2}.tl.stubl{stroke:#475569;stroke-width:2}' +
+    '.tx{fill:#cbd5e1;font-size:11.5px;paint-order:stroke;stroke:#0b1120;stroke-width:3.5px;stroke-linejoin:round}.ti{fill:#7dd3fc;font-size:11px;font-weight:600;paint-order:stroke;stroke:#0b1120;stroke-width:3.5px}.ts{fill:#94a3b8;font-size:11px;font-style:italic;paint-order:stroke;stroke:#0b1120;stroke-width:3.5px}' +
+    '.tn{fill:#e2e8f0;font-size:13px;font-weight:700;paint-order:stroke;stroke:#0b1120;stroke-width:3.5px}.tnl{fill:#94a3b8;font-size:11.5px;paint-order:stroke;stroke:#0b1120;stroke-width:3.5px}.dv{cursor:pointer}</style>';
+  const ends = [];   // every drawn port end, used to place badges
+  function seg(ax, ay, atype, bx, by, btype, off) {
+    const dx = bx - ax, dy = by - ay, len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
+    const nx = -uy, ny = ux;
+    const ar = topoEdge(atype, ux, uy), br = topoEdge(btype, ux, uy);
+    return { x1: ax + ux * ar + nx * off, y1: ay + uy * ar + ny * off, x2: bx - ux * br + nx * off, y2: by - uy * br + ny * off, ux: ux, uy: uy, nx: nx, ny: ny, len: len };
+  }
+  function portLabel(x, y, ux, uy, nx, ny, iface, ip) {
+    const down = Math.max(0, uy), dist = 40 + down * 26, lat = 15 + down * 9;   // links leaving downward need more room (the device label is there)
+    const px = x + ux * dist + nx * lat, py = y + uy * dist + ny * lat;
+    let t = iface ? '<text class="ti" x="' + px.toFixed(1) + '" y="' + (py - (ip ? 3 : -4)).toFixed(1) + '" text-anchor="middle">' + topoEsc(iface) + '</text>' : '';
+    if (ip) t += '<text class="tx" x="' + px.toFixed(1) + '" y="' + (py + 10).toFixed(1) + '" text-anchor="middle">' + topoEsc(ip) + '</text>';
+    return t;
+  }
+  const line = (cls, sg, extra) => '<line class="tl ' + cls + '" x1="' + sg.x1.toFixed(1) + '" y1="' + sg.y1.toFixed(1) + '" x2="' + sg.x2.toFixed(1) + '" y2="' + sg.y2.toFixed(1) + '"' + (extra || '') + '/>';
+  const bundleLines = sg => [-3.5, 3.5].map(o => '<line class="tl bundle" x1="' + (sg.x1 + sg.nx * o).toFixed(1) + '" y1="' + (sg.y1 + sg.ny * o).toFixed(1) + '" x2="' + (sg.x2 + sg.nx * o).toFixed(1) + '" y2="' + (sg.y2 + sg.ny * o).toFixed(1) + '"/>').join('');
+  // device-to-device links (parallel links are fanned out)
+  const pairCount = {};
+  spec.links.forEach(l => { const k = [l.a, l.b].sort().join('~'); pairCount[k] = (pairCount[k] || 0) + 1; });
+  const pairSeen = {};
+  spec.links.forEach(l => {
+    const A = dmap[l.a], B = dmap[l.b];
+    const k = [l.a, l.b].sort().join('~'); const idx = pairSeen[k] = (pairSeen[k] || 0) + 1; const tot = pairCount[k];
+    const sg = seg(A.x, A.y, A.type, B.x, B.y, B.type, (idx - (tot + 1) / 2) * 38);
+    svg += l.style === 'bundle' ? bundleLines(sg) : line(l.style || '', sg);
+    svg += portLabel(sg.x1, sg.y1, sg.ux, sg.uy, sg.nx, sg.ny, l.ai, l.aip);
+    svg += portLabel(sg.x2, sg.y2, -sg.ux, -sg.uy, -sg.nx, -sg.ny, l.bi, l.bip);
+    ends.push({ dev: l.a, i: l.ai, x: sg.x1, y: sg.y1, ux: sg.ux, uy: sg.uy, nx: sg.nx, ny: sg.ny, len: sg.len }, { dev: l.b, i: l.bi, x: sg.x2, y: sg.y2, ux: -sg.ux, uy: -sg.uy, nx: -sg.nx, ny: -sg.ny, len: sg.len });
+    if (l.label) {
+      const mx = (sg.x1 + sg.x2) / 2 - sg.nx * 14, my = (sg.y1 + sg.y2) / 2 - sg.ny * 14;
+      topoWrap(l.label, 24).forEach((ln, i, arr) => { svg += '<text class="ts" x="' + mx.toFixed(1) + '" y="' + (my + 4 + (i - (arr.length - 1) / 2) * 12.5).toFixed(1) + '" text-anchor="middle">' + topoEsc(ln) + '</text>'; });
+    }
+  });
+  // stubs
+  spec.stubs.forEach(s => {
+    const A = dmap[s.dev];
+    const sg = seg(A.x, A.y, A.type, s.x, s.y, s.kind, 0);
+    if (s.style === 'bundle') svg += bundleLines(sg);
+    else svg += line(s.style === 'trunk' ? 'trunk' : s.style === 'tunnel' ? 'tunnel' : 'stubl', sg, s.color ? ' style="stroke:' + s.color + '"' : '');
+    svg += portLabel(sg.x1, sg.y1, sg.ux, sg.uy, sg.nx, sg.ny, s.i, s.ip);
+    ends.push({ dev: s.dev, i: s.i, x: sg.x1, y: sg.y1, ux: sg.ux, uy: sg.uy, nx: sg.nx, ny: sg.ny, len: sg.len });
+  });
+  // badges: long links put them past the port label; short links centre them on the free side; extra badges alternate sides
+  const badgeSeen = {};
+  spec.badges.forEach(b => {
+    const e = ends.find(x => x.dev === b.dev && x.i === b.i); if (!e) return;
+    const bk = b.dev + '|' + b.i; const k = badgeSeen[bk] = (badgeSeen[bk] === undefined ? 0 : badgeSeen[bk] + 1);
+    const w = b.text.length * 6.6 + 14;
+    const longLink = e.len >= 250;
+    const bdist = longLink ? 74 + w / 2 + Math.max(0, e.uy) * 20 : e.len * 0.45;
+    const side = (longLink ? 1 : -1) * (k % 2 ? -1 : 1);
+    const row = Math.floor(k / 2);
+    const vertical = Math.abs(e.nx) > 0.5;
+    const off = 17 + Math.abs(e.nx) * w / 2 + (vertical ? 0 : row * 24);
+    const bd2 = bdist + (vertical ? row * 24 : 0);
+    const bx = e.x + e.ux * bd2 + e.nx * off * side, by = e.y + e.uy * bd2 + e.ny * off * side;
+    const col = /^ACL/i.test(b.text) ? ['#3b2410', '#fb923c'] : (/^NAT/i.test(b.text) ? ['#0f2e1b', '#4ade80'] : (/^HSRP|^VIP/i.test(b.text) ? ['#2a1b4a', '#c084fc'] : ['#1e293b', '#94a3b8']));
+    svg += '<g><rect x="' + (bx - w / 2).toFixed(1) + '" y="' + (by - 10).toFixed(1) + '" width="' + w.toFixed(1) + '" height="20" rx="10" fill="' + col[0] + '" stroke="' + col[1] + '" stroke-width="1.5"/><text x="' + bx.toFixed(1) + '" y="' + (by + 4).toFixed(1) + '" text-anchor="middle" style="fill:' + col[1] + ';font-size:11px;font-weight:700">' + topoEsc(b.text) + '</text></g>';
+  });
+  // stub nodes; a stub above its device gets its label above the icon
+  spec.stubs.forEach(s => {
+    svg += '<g transform="translate(' + s.x.toFixed(1) + ',' + s.y.toFixed(1) + ')">' + topoIcon(s.kind, s.color) + '</g>';
+    const r = topoHalf(s.kind)[1];
+    const lines = topoWrap(s.label, 22);
+    const above = s.y < dmap[s.dev].y - 45;
+    lines.forEach((ln, i) => { svg += '<text class="' + (i === 0 ? 'tn' : 'tnl') + '" x="' + s.x.toFixed(1) + '" y="' + (above ? s.y - r - 9 - (lines.length - 1 - i) * 13.5 : s.y + r + 15 + i * 13.5).toFixed(1) + '" text-anchor="middle">' + topoEsc(ln) + '</text>'; });
+  });
+  // device nodes (drawn last so they sit on top); the highlight ring follows the icon shape
+  spec.devs.forEach((d, i) => {
+    const hero = opts.active ? d.id === opts.active : i === 0 && spec.devs.length === 1;
+    const h = topoHalf(d.type);
+    const ring = hero ? (d.type === 'router' ? '<circle r="' + (h[0] + 8) + '"' : '<rect x="' + (-h[0] - 8) + '" y="' + (-h[1] - 8) + '" width="' + (2 * h[0] + 16) + '" height="' + (2 * h[1] + 16) + '" rx="12"') + ' fill="none" stroke="#fbbf24" stroke-width="2.5" stroke-dasharray="5 4"/>' : '';
+    svg += '<g class="dv" data-dev="' + topoEsc(d.id) + '" transform="translate(' + d.x.toFixed(1) + ',' + d.y.toFixed(1) + ')">' + ring + topoIcon(d.type) + '</g>';
+    svg += '<text class="tn" x="' + d.x.toFixed(1) + '" y="' + (d.y + h[1] + (hero ? 8 : 0) + 15).toFixed(1) + '" text-anchor="middle">' + topoEsc(d.label) + '</text>';
+  });
+  svg += '</svg>';
+  return svg;
+}
+const LAB_DIAGRAMS = {};
+LAB_DIAGRAMS[1] = `
+dev R1 router | R1
+stub R1 Gi0/0 .1 lan | LAN 192.168.1.0/24
+note Interface Gi0/0 is described "LAN Uplink" and brought up with no shutdown.`;
+LAB_DIAGRAMS[2] = `
+dev R1 router @190,215 | R1
+dev NH router @520,215 | Next-hop router
+link R1 Gi0/0 .1 - NH - .254 | 192.168.1.0/24
+stub NH - - lan @800,215 | Remote LAN 10.10.10.0/24 (static route)
+stub R1 - - isp @190,370 | ISP 203.0.113.1 (default route)
+note The static route points at 192.168.1.254; the default route points at 203.0.113.1.`;
+LAB_DIAGRAMS[3] = `
+dev SW1 switch | SW1
+stub SW1 Fa0/1 - pc #10 | SALES VLAN 10
+stub SW1 Fa0/2 - pc #20 | ENGINEERING VLAN 20
+note VLANs 10 and 20 must exist before ports can be assigned to them.`;
+LAB_DIAGRAMS[4] = `
+dev SW1 switch @240,210 | SW1
+dev SW2 switch @660,210 | SW2
+link SW1 Gi0/1 - SW2 - ~trunk | 802.1Q trunk: native VLAN 99, allowed VLANs 10, 20, 99
+note Both ends of a trunk must agree on the native VLAN.`;
+LAB_DIAGRAMS[5] = `
+dev R1 router @170,215 | R1
+dev SW1 switch @500,215 | SW1
+link R1 Gi0/0 - SW1 Gi0/1 ~trunk | 802.1Q trunk (subinterfaces .10 and .20)
+stub SW1 Fa0/1 - lan #10 @790,110 | VLAN 10 192.168.10.0/24 (gateway Gi0/0.10 = .1)
+stub SW1 Fa0/2 - lan #20 @790,325 | VLAN 20 192.168.20.0/24 (gateway Gi0/0.20 = .1)
+note The router has no IP on the physical port; each VLAN gets a subinterface.`;
+LAB_DIAGRAMS[6] = `
+dev R1 router | R1
+stub R1 Gi0/0 .1 lan | LAN 192.168.1.0/24
+stub R1 Gi0/1 .1 router | Neighbor on 10.0.0.0/30
+badge R1 Gi0/0 | OSPF Area 0
+badge R1 Gi0/1 | OSPF Area 0
+note OSPF process 1, router-id 1.1.1.1.`;
+LAB_DIAGRAMS[7] = `
+dev R1 router | R1
+stub R1 VTY - pc | Admin PC (SSH only)
+note Enable secret, local user, domain name and RSA keys come before SSH can work.`;
+LAB_DIAGRAMS[8] = `
+dev R1 router | R1
+stub R1 Se0/0/0 .1 router | Branch2 (172.16.0.0/30)
+stub R1 - - loop | Loopback0 1.1.1.1/32
+note The loopback never goes down with a cable.`;
+LAB_DIAGRAMS[9] = `
+dev R1 router | R1
+stub R1 Console - pc | Admin PC (console cable)
+note The MOTD banner is shown before login; the console line needs a password and login.`;
+LAB_DIAGRAMS[10] = `
+dev R1 router | R1
+stub R1 Gi0/0 .1 lan | LAN 192.168.1.0/24
+stub R1 Gi0/1 .1 router | ISP edge 10.0.0.2 (default route)
+stub R1 VTY - pc | Admin PC (SSH)
+badge R1 Gi0/0 | OSPF Area 0
+note 10.0.0.0/30 link to the ISP edge; OSPF advertises the LAN only.`;
+LAB_DIAGRAMS[11] = `
+dev R1 router | R1
+stub R1 VTY - lan | Management hosts 10.0.0.0/24
+badge R1 VTY | ACL 10 in
+note Only 10.0.0.0/24 may connect to the VTY lines; everything else hits the implicit deny.`;
+LAB_DIAGRAMS[12] = `
+dev R1 router | R1
+stub R1 Gi0/1 - inet | Clients (traffic enters here)
+stub R1 Gi0/0 - server | Web servers (HTTP and HTTPS)
+badge R1 Gi0/1 | ACL 101 in
+note ACL 101: permit tcp any any eq 80, permit tcp any any eq 443, deny ip any any.`;
+LAB_DIAGRAMS[13] = `
+dev R1 router | R1
+stub R1 Gi0/0 .1 server | Web server 192.168.1.25
+stub R1 Gi0/1 - inet | Internet
+badge R1 Gi0/0 | NAT inside
+badge R1 Gi0/1 | NAT outside
+note Static NAT: inside local 192.168.1.25 maps to inside global 203.0.113.25.`;
+LAB_DIAGRAMS[14] = `
+dev R1 router | R1
+stub R1 Gi0/0 .1 lan | LAN 192.168.1.0/24
+stub R1 Gi0/1 - inet | Internet
+badge R1 Gi0/0 | NAT inside
+badge R1 Gi0/1 | NAT outside
+note ACL 1 selects the LAN; overload (PAT) shares the Gi0/1 address.`;
+LAB_DIAGRAMS[15] = `
+dev R1 router | R1 (DHCP server)
+stub R1 Gi0/0 .1 lan | DHCP clients 192.168.1.0/24
+note Pool LAN_POOL: exclude .1-.10, gateway 192.168.1.1, DNS 8.8.8.8.`;
+LAB_DIAGRAMS[16] = `
+dev R1 router | R1 (relay)
+stub R1 Gi0/0 - lan | Clients (broadcast DHCP requests)
+stub R1 - - server | DHCP server 10.0.0.5 (another subnet)
+badge R1 Gi0/0 | helper 10.0.0.5
+note ip helper-address turns the client broadcast into a unicast to the server.`;
+LAB_DIAGRAMS[17] = `
+dev SW1 switch | SW1
+stub SW1 Fa0/1 - pc | PC (one MAC allowed)
+stub SW1 Fa0/2 - pc | PC (one MAC allowed)
+badge SW1 Fa0/1 | max 1 sticky
+badge SW1 Fa0/2 | max 1 sticky
+note Violation mode shutdown: a second MAC address error-disables the port.`;
+LAB_DIAGRAMS[18] = `
+dev SW1 switch @240,210 | SW1
+dev SW2 switch @660,210 | SW2
+link SW1 Fa0/1-2 - SW2 Fa0/1-2 ~bundle | Port-channel1: LACP active, trunk
+note Both member ports use channel-group 1; the trunk settings go on Port-channel1.`;
+LAB_DIAGRAMS[19] = `
+dev R1 router @170,115 | R1 (active)
+dev R2 router @170,325 | R2 (standby)
+dev SW1 switch @470,220 | Switch
+link R1 Gi0/0 - SW1 Fa0/1
+link R2 Gi0/0 - SW1 Fa0/2
+stub SW1 Fa0/3 - lan @780,220 | Hosts use gateway 192.168.1.254 (HSRP virtual IP)
+badge R1 Gi0/0 | HSRP priority 150
+note HSRP group 1, virtual IP 192.168.1.254, preempt on R1.`;
+LAB_DIAGRAMS[20] = `
+dev SW1 switch | SW1 (root for VLAN 10)
+stub SW1 Fa0/1 - pc #10 | End-user PC
+stub SW1 Gi0/1 - switch ~trunk | Other switches
+badge SW1 Fa0/1 | PortFast + BPDU Guard
+badge SW1 Gi0/1 | Rapid PVST+
+note Rapid PVST+ everywhere; SW1 is root primary for VLAN 10.`;
+LAB_DIAGRAMS[21] = `
+dev R1 router | R1
+stub R1 Gi0/0 - lan | Internal network
+stub R1 Gi0/1 - isp | ISP (untrusted)
+badge R1 Gi0/0 | CDP on
+badge R1 Gi0/1 | CDP off
+note Turn CDP off only on the ISP-facing interface; leave it running elsewhere.`;
+LAB_DIAGRAMS[22] = `
+dev R1 router | R1
+stub R1 Gi0/0 ::1 lan | LAN 2001:db8:1::/64
+note ipv6 unicast-routing must be on for the router to forward IPv6.`;
+LAB_DIAGRAMS[23] = `
+dev R1 router @200,215 | R1
+dev NH router @540,215 | Next-hop router
+link R1 Gi0/0 ::1 - NH - ::2 | 2001:db8:1::/64
+stub NH - - lan @810,215 | 2001:db8:9::/64 (static route)
+note ipv6 route 2001:db8:9::/64 via the neighbor at 2001:db8:1::2.`;
+LAB_DIAGRAMS[24] = `
+dev R1 router @200,215 | R1 (router-id 3.3.3.3)
+dev R2 router @560,215 | OSPFv3 neighbor
+link R1 Gi0/0 ::1 - R2 - | 2001:db8:1::/64
+badge R1 Gi0/0 | OSPFv3 Area 0
+note OSPFv3 is enabled on the interface with ipv6 ospf 1 area 0.`;
+LAB_DIAGRAMS[25] = `
+dev R1 router | R1
+stub R1 Gi0/0 .1 lan | LAN 192.168.1.0/24
+stub R1 Gi0/1 .1 router | EIGRP neighbor on 10.0.0.0/30
+badge R1 Gi0/0 | EIGRP AS 100
+badge R1 Gi0/1 | EIGRP AS 100
+note no auto-summary keeps subnets from being summarized at classful boundaries.`;
+LAB_DIAGRAMS[26] = `
+dev R1 router @300,200 | R1
+dev NH router @620,200 | Next hop 192.168.1.254
+link R1 Gi0/0 - NH - .254 | 192.168.1.0/24
+stub NH - - lan @830,200 | 172.20.0.0/16 (static route)
+stub R1 - - cloud @300,360 | OSPF domain (Area 0) learns 172.20.0.0/16
+badge R1 Gi0/0 | redistribute static
+note router-id 5.5.5.5.`;
+LAB_DIAGRAMS[27] = `
+dev R1 router | R1 (router-id 1.1.1.1)
+stub R1 Gi0/0 - router | Primary path: OSPF, AD 110
+stub R1 Gi0/1 - router | Backup next hop 192.168.99.1: static, AD 200
+note A route with a higher administrative distance only appears when the primary route is gone.`;
+LAB_DIAGRAMS[28] = `
+dev R1 router | R1 (ABR, router-id 10.10.10.10)
+stub R1 Gi0/0 .1 lan | Area 0 192.168.1.0/24
+stub R1 Gi0/1 .1 lan | Area 1 192.168.2.0/24
+badge R1 Gi0/0 | Area 0
+badge R1 Gi0/1 | Area 1
+note R1 touches two areas, so it is an Area Border Router.`;
+LAB_DIAGRAMS[29] = `
+dev R1 router @200,215 | R1
+dev R2 router @700,215 | Remote router
+link R1 Gi0/1 .1 - R2 Gi0/1 .2 | WAN 203.0.113.0/30
+link R1 Tu0 .1 - R2 Tu0 .2 ~tunnel | GRE tunnel 172.16.0.0/30
+note Tunnel0: source 203.0.113.1, destination 203.0.113.2.`;
+LAB_DIAGRAMS[30] = `
+dev R1 router | R1
+stub R1 - - server | Syslog 10.0.0.100
+stub R1 - - server | NTP 192.5.41.41
+stub R1 Console - pc | Admin (local AAA login)
+note aaa new-model plus the default login list pointing at the local user database.`;
+LAB_DIAGRAMS[31] = `
+dev R1 router @170,215 | R1
+dev SW1 switch @500,215 | SW1
+link R1 Gi0/0 - SW1 Gi0/1 ~trunk | 802.1Q trunk
+stub SW1 Fa0/1 - lan #10 @790,110 | Sales VLAN 10 192.168.10.0/24
+stub SW1 Fa0/2 - lan #20 @790,325 | Finance VLAN 20 192.168.20.0/24
+badge R1 Gi0/0 | ACL 100 in (.10)
+note ACL 100 blocks Sales from reaching Finance, then permits everything else.`;
+LAB_DIAGRAMS[32] = `
+dev SW1 switch | SW1
+stub SW1 Fa0/1 - pc #10 | USERS VLAN 10
+stub SW1 Fa0/2 - pc #10 | USERS VLAN 10
+badge SW1 Fa0/1 | port-sec + PortFast
+badge SW1 Fa0/2 | port-sec + PortFast
+note Rapid PVST+, max 1 sticky MAC, violation shutdown, BPDU Guard on both ports.`;
+LAB_DIAGRAMS[33] = `
+dev R1 router @300,200 | R1 (router-id 7.7.7.7)
+dev NH router @620,200 | 192.168.1.254
+link R1 Gi0/0 .1 - NH - .254 | 192.168.1.0/24 OSPF Area 0
+stub NH - - lan @830,200 | 172.20.0.0/16 (static route)
+stub R1 - - isp @300,360 | Backup: default via 192.168.99.1 (AD 200)
+badge R1 Gi0/0 | redistribute static
+note The floating default route only appears if the OSPF-learned default disappears.`;
+LAB_DIAGRAMS[34] = `
+dev R1 router | R1
+stub R1 Gi0/0 .1 lan | Dual-stack LAN 192.168.1.0/24 + 2001:db8:1::/64
+note One interface, two address families: IPv4 192.168.1.1/24 and IPv6 2001:db8:1::1/64.`;
+LAB_DIAGRAMS[35] = `
+dev R1 router | R1
+stub R1 Gi0/0 .1 lan | 192.168.1.0/24 translated (in ACL 1)
+stub R1 Gi0/0 - lan | 192.168.2.0/24 NOT translated
+stub R1 Gi0/1 - inet | Internet
+badge R1 Gi0/0 | NAT inside
+badge R1 Gi0/1 | NAT outside
+note Leaving 192.168.2.0/24 out of ACL 1 keeps it out of NAT.`;
+LAB_DIAGRAMS[36] = `
+dev R1 router | R1 (DHCP server)
+stub R1 Gi0/0 .1 lan | DHCP clients 192.168.1.0/24
+note Pool OFFICE_POOL: excluded .1-.5 and .250-.254, gateway 192.168.1.1, DNS 1.1.1.1.`;
+LAB_DIAGRAMS[37] = `
+dev R1 router | R1 (priority 150)
+stub R1 Gi0/0 - lan | Hosts use gateway 192.168.1.254 (HSRP virtual IP)
+stub R1 Gi0/1 - isp | WAN link (tracked object)
+badge R1 Gi0/0 | HSRP 1 preempt
+badge R1 Gi0/1 | track decrement 20
+note If the tracked WAN link fails, R1 loses 20 priority so the standby router takes over.`;
+LAB_DIAGRAMS[38] = `
+dev SW1 switch @240,210 | SW1
+dev SW2 switch @660,210 | SW2
+link SW1 Fa0/1-2 - SW2 Fa0/1-2 ~bundle | Port-channel5: LACP active, trunk, native 99, VLANs 10, 20, 99
+note Trunk settings belong on the Port-channel interface once ports are bundled.`;
+LAB_DIAGRAMS[39] = `
+dev SW1 switch | SW1 (distribution)
+stub SW1 Gi0/1 - isp ~trunk | Demarc (semi-trusted): native 99, VLANs 10,20,99
+stub SW1 Fa0/1 - pc #10 | User PC, VLAN 10
+badge SW1 Gi0/1 | CDP off
+badge SW1 Fa0/1 | PortFast + BPDU
+note Fa0/1: port security (max 1, sticky, shutdown), PortFast and BPDU Guard. Rapid PVST+ and root primary for VLAN 10.`;
+LAB_DIAGRAMS[40] = `
+dev R1 router | R1
+stub R1 Gi0/0 .1 lan | LAN 192.168.1.0/24 and 2001:db8:1::/64
+stub R1 Gi0/1 .1 isp | ISP 203.0.113.0/30
+stub R1 VTY - pc | Admin PC (SSH only)
+badge R1 Gi0/0 | NAT inside + OSPF
+badge R1 Gi0/1 | NAT outside
+note OSPFv2 and OSPFv3 both use router-id 1.1.1.1 in Area 0; PAT through Gi0/1.`;
+LAB_DIAGRAMS[41] = `
+dev SW1 switch @170,215 | SW1
+dev R1 router @500,215 | R1
+link SW1 Gi0/1 - R1 Gi0/0 ~trunk | 802.1Q trunk, VLANs 10 and 20
+stub SW1 Fa0/1 - pc #10 @170,60 | USERS VLAN 10 (192.168.10.0/24)
+stub SW1 Fa0/2 - lan #20 @170,370 | PRINTERS VLAN 20 (192.168.20.0/24)
+stub R1 - - cloud @790,215 | HQ 10.99.0.0/16 via 192.168.10.254
+note R1 gateways: Gi0/0.10 = 192.168.10.1/24 and Gi0/0.20 = 192.168.20.1/24.`;
+LAB_DIAGRAMS[42] = `
+dev R1 router | R1 (ISP edge)
+stub R1 VTY - lan | Management 10.10.10.0/24
+stub R1 - - server | Syslog 10.10.10.50
+stub R1 - - server | NTP 192.5.41.41
+badge R1 VTY | ACL 10 in
+note SSH only, local login, and a banner. Logs and time come from the management servers.`;
+LAB_DIAGRAMS[43] = `
+dev R1 router @470,215 | R1
+dev SW1 switch @170,215 | SW1
+link R1 Gi0/2 .1 - SW1 Gi0/1 ~trunk | Guest VLAN 50 192.168.50.0/24
+stub SW1 Fa0/3 - lan #50 @170,360 | Guest Wi-Fi AP, VLAN 50
+stub R1 Gi0/0 - lan @790,215 | Corporate 192.168.1.0/24
+badge R1 Gi0/2 | ACL 150 in
+note ACL 150 denies 192.168.50.0/24 to 192.168.1.0/24, then permits everything else.`;
+LAB_DIAGRAMS[44] = `
+dev SW1 l3 @240,200 | SW1 (HSRP active, priority 150)
+dev SW2 l3 @660,200 | Peer switch (HSRP standby)
+link SW1 Fa0/1-2 - SW2 Fa0/1-2 ~bundle | Port-channel2: LACP active, trunk VLAN 10
+stub SW1 Vlan10 .2 lan @240,360 | VLAN 10 hosts use gateway 192.168.10.1 (VIP)
+badge SW1 Fa0/1-2 | Po2
+note SVI Vlan10 = 192.168.10.2/24; HSRP group 10, virtual IP 192.168.10.1, preempt.`;
+LAB_DIAGRAMS[45] = `
+dev R1 router @450,215 | R1 (boundary router)
+stub R1 Gi0/0 .1 cloud @150,215 | EIGRP domain 192.168.1.0/24
+stub R1 Gi0/1 .1 cloud @750,215 | OSPF domain 192.168.2.0/24
+badge R1 Gi0/0 | EIGRP AS 100
+badge R1 Gi0/1 | OSPF 1 Area 0
+note Redistribute in both directions: OSPF into EIGRP, and EIGRP into OSPF (router-id 9.9.9.9).`;
+LAB_DIAGRAMS[46] = `
+dev R1 router | R1 (DHCP + NAT)
+stub R1 Gi0/0 .1 lan | LAN 192.168.1.0/24 (DHCP clients)
+stub R1 Gi0/1 - inet | Internet
+badge R1 Gi0/0 | NAT inside
+badge R1 Gi0/1 | NAT outside
+note Pool OFFICE: excluded .1-.10, gateway .1, DNS 8.8.8.8; ACL 1 + overload for the LAN.`;
+LAB_DIAGRAMS[47] = `
+dev R1 router @230,215 | R1
+dev NH router @600,215 | Gateway 2001:db8:1::254
+link R1 Gi0/0 ::1 - NH - ::254 | 2001:db8:1::/64
+stub NH - - cloud @830,215 | Everything else (::/0)
+note IPv6-only network: unicast-routing, an address, and an IPv6 default route.`;
+LAB_DIAGRAMS[48] = `
+dev R1 router | R1
+stub R1 VTY - lan | Ops team 172.16.5.0/24
+stub R1 - - server | Syslog 172.16.5.100
+badge R1 VTY | ACL 10 in
+note SSH only with AAA local login; only the ops subnet may connect.`;
+LAB_DIAGRAMS[49] = `
+dev SW1 switch @240,210 | Primary core (root)
+dev SW2 switch @660,210 | SW2 (root secondary VLAN 10)
+link SW1 Fa0/1-2 - SW2 Fa0/1-2 ~bundle | Port-channel3: LACP active, trunk, native 99, VLANs 10, 20, 99
+note Rapid PVST+; SW2 takes over as root for VLAN 10 if the primary fails.`;
+LAB_DIAGRAMS[50] = `
+dev SW1 switch @130,215 | SW1
+dev R1 router @430,215 | R1
+link SW1 - - R1 Gi0/0 ~trunk | 802.1Q trunk (subinterfaces .10 and .20)
+stub SW1 - - lan #10 @130,70 | VLAN 10 192.168.10.0/24 (DHCP)
+stub SW1 - - lan #20 @130,375 | VLAN 20 192.168.20.0/24 (not NATed)
+stub R1 Gi0/1 .1 inet @770,120 | Internet 203.0.113.0/30
+stub R1 - - cloud @770,330 | Partner 172.30.0.0/16 via 192.168.20.254
+badge R1 Gi0/1 | NAT outside
+note VLAN 10 is translated with PAT; OSPF advertises both VLANs and the redistributed partner route.`;
+LAB_DIAGRAMS[51] = `
+dev R1 router | R1
+stub R1 Console - pc | Admin PC
+note Hostname R1 and an MOTD banner containing "Unauthorized".`;
+LAB_DIAGRAMS[52] = `
+dev R1 router | R1
+stub R1 Gi0/0 .1 lan | Primary LAN 10.1.1.0/24
+note Address 10.1.1.1/24, description "Primary LAN", then no shutdown.`;
+LAB_DIAGRAMS[53] = `
+dev SW1 switch | SW1
+stub SW1 Fa0/1 - server | Legacy device (100 Mbps, full duplex)
+badge SW1 Fa0/1 | speed 100 + duplex full
+note Hard-set both ends the same way; a speed or duplex mismatch causes collisions and slow links.`;
+LAB_DIAGRAMS[54] = `
+dev R1 router | R1
+stub R1 - - loop | Loopback0 9.9.9.9/32
+note A loopback is a logical interface, so it has no cable that can fail.`;
+LAB_DIAGRAMS[55] = `
+dev R1 router @190,215 | R1
+dev NH router @520,215 | Next-hop router
+link R1 Gi0/0 .1 - NH - .254 | 10.1.1.0/24
+stub NH - - lan @800,215 | Remote LAN 172.16.5.0/24
+note ip route 172.16.5.0 255.255.255.0 10.1.1.254`;
+LAB_DIAGRAMS[56] = `
+dev R1 router | R1
+stub R1 Gi0/1 .1 isp | ISP 203.0.113.2 (default route)
+note Link 203.0.113.0/30. A default route (0.0.0.0/0) sends everything unknown to the ISP.`;
+LAB_DIAGRAMS[57] = `
+dev SW1 switch | SW1
+stub SW1 - - lan #30 | VLAN 30 ACCOUNTING
+note Create the VLAN first; ports can be assigned to it afterwards.`;
+LAB_DIAGRAMS[58] = `
+dev SW1 switch | SW1
+stub SW1 Fa0/5 - pc #30 | New employee, VLAN 30 (Accounting)
+note The port must be in access mode and assigned to VLAN 30, which already exists.`;
+LAB_DIAGRAMS[59] = `
+dev SW1 switch @240,210 | SW1
+dev SW2 switch @660,210 | SW2
+link SW1 Gi0/2 - SW2 - ~trunk | Trunk: carries every VLAN between the switches
+note switchport mode trunk on Gi0/2.`;
+LAB_DIAGRAMS[60] = `
+dev SW1 switch | SW1 (Layer 2)
+stub SW1 Vlan1 .10 router | Default gateway 192.168.1.1
+note Management SVI 192.168.1.10/24. A Layer 2 switch uses ip default-gateway, not ip route.`;
+LAB_DIAGRAMS[61] = `
+dev R1 router | R1
+stub R1 Gi0/0 - router | Neighbor (learns nothing via CDP)
+badge R1 Gi0/0 | no cdp run
+note no cdp run turns CDP off for the whole device.`;
+LAB_DIAGRAMS[62] = `
+dev R1 router | R1
+stub R1 Console - pc | Admin PC (console cable)
+note The console password only works when login is also configured on the line.`;
+LAB_DIAGRAMS[63] = `
+dev R1 router | R1
+stub R1 VTY - pc | Remote admin PC
+note A shared VTY password with login. Telnet works here; SSH-only comes in later labs.`;
+LAB_DIAGRAMS[64] = `
+dev R1 router | R1
+stub R1 VTY - pc | Management PC 10.1.1.50 (only host allowed)
+badge R1 VTY | ACL 5 in
+note The host keyword is shorthand for a 0.0.0.0 wildcard (one address).`;
+LAB_DIAGRAMS[65] = `
+dev R1 router | R1
+stub R1 Gi0/0 - lan | 192.168.4.0/28 (.0 through .15)
+note Mask 255.255.255.240 becomes wildcard 0.0.0.15: access-list 20 permit 192.168.4.0 0.0.0.15`;
+LAB_DIAGRAMS[66] = `
+dev SW1 switch | SW1 (DHCP snooping, VLAN 10)
+stub SW1 Gi0/1 - server | Real DHCP server (trusted uplink)
+stub SW1 Fa0/1 - pc #10 | User PC (untrusted)
+stub SW1 Fa0/2 - rogue | Rogue DHCP server (replies dropped)
+badge SW1 Gi0/1 | trust
+note Every port is untrusted by default; only the uplink toward the real server is trusted.`;
+LAB_DIAGRAMS[67] = `
+dev SW1 switch | SW1
+stub SW1 Fa0/8 - pc | PC (first MAC learned is kept)
+badge SW1 Fa0/8 | max 1 + sticky
+note Port security must be enabled before maximum and sticky take effect.`;
+LAB_DIAGRAMS[68] = `
+dev R1 router | R1
+stub R1 Gi0/0 - lan | Hosts use gateway 192.168.1.1 (virtual IP)
+badge R1 Gi0/0 | HSRP 1
+note HSRP group 1, virtual IP 192.168.1.1, shared with the peer router.`;
+LAB_DIAGRAMS[69] = `
+dev R1 router | R1
+stub R1 Gi0/0 .1 lan | LAN 192.168.1.0/24
+badge R1 Gi0/0 | OSPF Area 0
+note network 192.168.1.0 0.0.0.255 area 0 (wildcard mask, not subnet mask).`;
+LAB_DIAGRAMS[70] = `
+dev R1 router | R1
+stub R1 - - server | NTP 192.5.41.41
+stub R1 - - server | Syslog 10.0.0.100
+note Synchronized clocks make log timestamps comparable across devices.`;
+LAB_DIAGRAMS[71] = `
+dev R1 router | R1 (intended design)
+stub R1 Gi0/0 .1 lan | LAN 192.168.1.0/24 (full /24)
+stub R1 Gi0/1 .1 isp | ISP 203.0.113.2 (default route) 203.0.113.0/30
+note Ticket: some LAN devices cannot reach R1 and nobody can reach the internet.`;
+LAB_DIAGRAMS[72] = `
+dev SW1 switch @250,215 | SW1
+dev SW2 switch @650,215 | SW2
+link SW1 Gi0/1 - SW2 - ~trunk | Trunk: must carry VLAN 10 and VLAN 20
+stub SW1 Fa0/5 - pc #20 @250,360 | New IT workstation, VLAN 20
+stub SW1 Fa0/1 - pc #10 @250,70 | Sales users, VLAN 10
+note Ticket: the new VLAN 20 workstation cannot reach anything upstream.`;
+LAB_DIAGRAMS[73] = `
+dev R1 router | R1
+stub R1 VTY - lan | Ops team 10.10.10.0/24
+badge R1 VTY | ACL 10 in
+note Ticket: the ops team can no longer SSH in. The restriction itself is correct.`;
+LAB_DIAGRAMS[74] = `
+dev R1 router | R1 (router-id 4.4.4.4)
+stub R1 Gi0/0 .1 lan | LAN 192.168.1.0/24 (advertised correctly)
+stub R1 Gi0/1 .1 lan | LAN 192.168.2.0/24 (missing everywhere)
+badge R1 Gi0/0 | OSPF Area 0
+badge R1 Gi0/1 | OSPF Area 0
+note Ticket: only one of the two connected LANs shows up on other routers.`;
+LAB_DIAGRAMS[75] = `
+dev R1 router | R1 (intended design)
+stub R1 Gi0/0 .1 lan | LAN 192.168.1.0/24
+stub R1 Gi0/1 .1 isp | ISP 203.0.113.0/30
+badge R1 Gi0/0 | NAT inside
+badge R1 Gi0/1 | NAT outside
+note Ticket: NAT is configured but nothing gets translated.`;
+LAB_DIAGRAMS[76] = `
+dev SW1 switch | SW1
+stub SW1 Fa0/2 - phone #10 | IP phone with a PC behind it (two MACs)
+badge SW1 Fa0/2 | port security
+note Ticket: this one desk port keeps going err-disabled.`;
+LAB_DIAGRAMS[77] = `
+dev R1 router @230,215 | R1 (should be active)
+dev R2 router @230,365 | R2 (backup)
+dev SW1 switch @520,290 | Switch
+link R1 Gi0/0 .2 - SW1 Fa0/1
+link R2 Gi0/0 - SW1 Fa0/2
+stub SW1 Fa0/3 - lan @790,290 | Hosts use gateway 192.168.1.1 (VIP)
+note Ticket: after a reboot R2 stayed active and never handed the role back to R1.`;
+LAB_DIAGRAMS[78] = `
+dev R1 router | R1 (DHCP server)
+stub R1 Gi0/0 .1 lan | About 40 devices on 192.168.1.0/24
+note Ticket: new devices get no address. Pool OFFICE_POOL, gateway 192.168.1.1, DNS 8.8.8.8.`;
+LAB_DIAGRAMS[79] = `
+dev R1 router | R1
+stub R1 Gi0/0 - inet | Outside users
+stub R1 Gi0/1 - server | Web server (HTTP on port 80)
+badge R1 Gi0/1 | ACL 101 in
+note Ticket: nobody outside can reach the web server on standard HTTP.`;
+LAB_DIAGRAMS[80] = `
+dev SW1 switch @240,210 | SW1
+dev SW2 switch @660,210 | Core switch
+link SW1 Fa0/1-2 - SW2 - ~bundle | Should be one bundle: Port-channel1, LACP active
+note Ticket: the two links show as separate ports instead of one EtherChannel.`;
+LAB_DIAGRAMS[81] = `
+dev R1 router | R1 (router-id 1.1.1.1)
+stub R1 Gi0/0 .1 router | Distribution switch (should be an OSPF neighbor) 192.168.1.0/24
+stub R1 Gi0/1 .1 router | Working neighbor 192.168.2.0/24
+badge R1 Gi0/0 | OSPF Area 0
+badge R1 Gi0/1 | OSPF Area 0
+note Ticket: show ip ospf neighbor is empty on Gi0/0 only.`;
+LAB_DIAGRAMS[82] = `
+dev R1 router | R1 (router-id 2.2.2.2)
+stub R1 Gi0/0 .1 lan | LAN 192.168.1.0/24 (advertised)
+stub R1 Gi0/2 .1 server | Server subnet 192.168.30.0/24 (not advertised)
+badge R1 Gi0/0 | OSPF Area 0
+note Ticket: the new server subnet is missing from every other router.`;
+LAB_DIAGRAMS[83] = `
+dev R1 router | R1 (router-id 3.3.3.3)
+stub R1 Gi0/0 .1 lan | LAN 192.168.1.0/24 Area 0
+stub R1 Gi0/1 .1 lan | LAN 192.168.2.0/24 must also be Area 0
+badge R1 Gi0/0 | Area 0
+badge R1 Gi0/1 | Area 0
+note Single-area design: every network statement must use the same area number.`;
+LAB_DIAGRAMS[84] = `
+dev R1 router @230,215 | R1
+dev R2 router @650,215 | Backbone neighbor
+link R1 Gi0/0 .1 - R2 - | 192.168.1.0/24 OSPF authentication, key CorpOspfKey1
+note Ticket: the adjacency dropped after authentication was enabled; the key has a typo.`;
+LAB_DIAGRAMS[85] = `
+dev R1 router @230,215 | R1 (router-id 5.5.5.5)
+dev DC router @660,215 | Data center
+link R1 Gi0/0 .1 - DC - | Gigabit 10.1.1.0/30 (preferred)
+link R1 Se0/0/0 .1 - DC - | Serial backup 10.1.2.0/30
+note Ticket: OSPF prefers the slow serial link; the Gigabit link has an absurd manual cost.`;
+LAB_DIAGRAMS[86] = `
+dev SW1 switch @240,210 | SW1
+dev SW2 switch @660,210 | SW2
+link SW1 Gi0/1 - SW2 - ~trunk | Trunk: native VLAN 99, allowed 10, 20, 99
+note Ticket: CDP reports a native VLAN mismatch on this trunk.`;
+LAB_DIAGRAMS[87] = `
+dev SW1 switch | SW1
+stub SW1 Fa0/3 - pc #10 | Single desktop PC, VLAN 10
+badge SW1 Fa0/3 | PortFast + BPDU Guard
+note Ticket: the PC waits about 30 seconds after every reboot before the network works.`;
+LAB_DIAGRAMS[88] = `
+dev SW1 switch | SW1
+stub SW1 Fa0/4 - phone #10 | IP phone with a PC behind it
+badge SW1 Fa0/4 | data 10 + voice 50
+note Ticket: choppy call audio. Voice needs its own VLAN 50 on this port.`;
+LAB_DIAGRAMS[89] = `
+dev SW1 switch | SW1 (should be root for VLAN 10)
+stub SW1 Gi0/1 - switch ~trunk | Smaller switch (currently root)
+stub SW1 Gi0/2 - switch ~trunk | Other switch
+note Ticket: a smaller switch won the root election because root primary was never set.`;
+LAB_DIAGRAMS[90] = `
+dev SW1 switch | SW1
+stub SW1 Fa0/6 - pc #40 | New marketing workstation, VLAN 40
+note VLAN 40 MARKETING already exists; the port was left on the default VLAN.`;
+LAB_DIAGRAMS[91] = `
+dev BR1 router | BR1 (intended design)
+stub BR1 Gi0/0 .1 lan | LAN 192.168.10.0/24 (OSPF Area 0)
+stub BR1 Gi0/1 .1 isp | ISP 203.0.113.2 (default route) 203.0.113.0/30
+stub BR1 VTY - pc | Admin PC (SSH only)
+badge BR1 Gi0/0 | NAT inside
+badge BR1 Gi0/1 | NAT outside
+note Ticket: nine separate problems across addressing, NAT, routing, OSPF and security.`;
+LAB_DIAGRAMS[92] = `
+dev SW1 switch | SW1 (distribution)
+stub SW1 Fa0/1 - pc #10 | SALES VLAN 10
+stub SW1 Fa0/2 - pc #20 | IT VLAN 20 (port security)
+stub SW1 Fa0/3 - pc #10 | End-user PC (PortFast + BPDU Guard)
+stub SW1 Gi0/1 - isp ~trunk | Less-trusted uplink (CDP off, native 99)
+stub SW1 Fa0/4-5 - switch | Core switch (Po1, trunk)
+note Ticket: wrong VLAN, no port security, slow reconnects, native VLAN mismatch, EtherChannel not bundling.`;
+LAB_DIAGRAMS[93] = `
+dev R1 router | R1 (router-id 7.7.7.7)
+stub R1 Gi0/0 .1 router | Router uplink 192.168.1.0/24 (Area 0)
+stub R1 Gi0/1 .1 router | Authenticated link 192.168.2.0/24, key Rollout2024
+stub R1 Gi0/2 .1 lan | LAN 192.168.3.0/24 (cost 10)
+note Ticket: OSPF rollout with seven separate mistakes.`;
+LAB_DIAGRAMS[94] = `
+dev R1 router | R1
+stub R1 VTY - lan | Management 10.10.10.0/24
+stub R1 Console - pc | Admin PC (console)
+stub R1 Gi0/1 - server | Real DHCP server (trusted uplink)
+stub R1 Fa0/1 - pc #10 | User PC (port security)
+badge R1 VTY | ACL 10 in
+note Ticket: ten audit findings across credentials, VTY, console, banner, DHCP snooping and port security.`;
+LAB_DIAGRAMS[95] = `
+dev SW1 l3 @220,215 | SW1 (HSRP active, priority 150)
+stub SW1 Fa0/1 - pc #10 @220,60 | STAFF user, VLAN 10
+stub SW1 Gi0/1 - switch ~trunk @640,215 | New floor switch: native 99, VLANs 10 and 99
+stub SW1 Vlan10 .2 lan @220,370 | VLAN 10 192.168.10.0/24, VIP 192.168.10.1 (DHCP pool STAFF_POOL)
+note Ticket: the rushed office move broke VLAN assignment, the trunk, HSRP and DHCP.`;
+LAB_DIAGRAMS[96] = `
+dev R2 router | R2 (router-id 2.2.2.2)
+stub R2 Gi0/0 .1 lan | LAN 172.16.1.0/24 (OSPF Area 0)
+stub R2 Gi0/1 .1 isp | ISP 198.51.100.2 (default route) 198.51.100.0/30
+stub R2 VTY - pc | Admin PC (SSH only)
+badge R2 Gi0/0 | NAT inside
+badge R2 Gi0/1 | NAT outside
+note Ticket: the firmware upgrade left ten problems behind.`;
+LAB_DIAGRAMS[97] = `
+dev SW2 switch | SW2
+stub SW2 Fa0/1 - pc #10 | STAFF VLAN 10 (port security)
+stub SW2 Fa0/2 - phone #10 | Desk phone (voice VLAN 50)
+stub SW2 Fa0/3 - pc #10 | End-user PC (PortFast + BPDU Guard)
+stub SW2 Gi0/1 - switch ~trunk | Uplink: native 99, VLANs 10 and 99
+stub SW2 Fa0/4-5 - switch | Core switch (Po2, trunk)
+note Ticket: ten problems on the new-hire switch. SW2 should also be root primary for VLAN 10.`;
+LAB_DIAGRAMS[98] = `
+dev R3 router | R3 (router-id 9.9.9.9)
+stub R3 Gi0/0 .1 router | Uplink 10.1.1.0/24 (Area 0)
+stub R3 Gi0/1 .1 router | Authenticated link 10.1.2.0/24, key Backbone2024
+stub R3 Gi0/2 .1 lan | LAN 10.1.3.0/24 (cost 10)
+note Ticket: OSPF backbone redesign with nine separate mistakes.`;
+LAB_DIAGRAMS[99] = `
+dev R4 router | R4
+stub R4 VTY - lan | Management 172.20.50.0/24
+stub R4 Console - pc | Admin PC (console)
+stub R4 Gi0/1 - server | Real DHCP server (trusted uplink)
+stub R4 Fa0/2 - pc #20 | User PC (port security)
+badge R4 VTY | ACL 10 in
+note Ticket: second quarterly audit with ten findings.`;
+LAB_DIAGRAMS[100] = `
+dev R5 router | R5 (DHCP + NAT)
+stub R5 Gi0/0 .1 lan | LAN 10.20.2.0/24 (pool LAN_POOL)
+stub R5 Gi0/1 .5 isp | ISP 203.0.113.6 (default route) 203.0.113.4/30
+badge R5 Gi0/0 | NAT inside
+badge R5 Gi0/1 | NAT outside
+note Ticket: no internet and almost no DHCP leases after the NAT and DHCP overhaul.`;
+LAB_DIAGRAMS[101] = `
+dev SW3 l3 @240,210 | SW3 (core, HSRP active)
+dev PEER l3 @660,210 | Peer core switch
+link SW3 Fa0/1-2 - PEER - ~bundle | Port-channel1: LACP active, trunk native 99, VLANs 10 and 99
+stub SW3 Vlan10 .2 lan @240,370 | VLAN 10 192.168.1.0/24, VIP 192.168.1.1
+badge SW3 Fa0/1-2 | CDP off
+note Ticket: HSRP is unreliable and the EtherChannel to the other core is not bundling.`;
+LAB_DIAGRAMS[102] = `
+dev R6 router @220,215 | R6 (OSPFv3 router-id 6.6.6.6)
+dev NH router @590,215 | Next hop 2001:db8:2::2
+stub R6 Gi0/0 .1 lan @220,370 | Dual-stack LAN 192.168.1.0/24 and 2001:db8:1::/64
+link R6 Gi0/1 ::1 - NH - ::2 | 2001:db8:2::/64
+stub NH - - lan @830,215 | 2001:db8:9::/64
+note Ticket: IPv6 routing is off, an interface has no IPv6 address, and OSPFv3 is not running.`;
+LAB_DIAGRAMS[103] = `
+dev R7 router @190,215 | R7
+dev R8 router @710,215 | Regional router
+link R7 Gi0/1 .9 - R8 - .10 | WAN 198.51.100.8/30
+link R7 Tu0 .1 - R8 Tu0 .2 ~tunnel | GRE tunnel 172.16.100.0/30
+stub R8 - - lan @710,370 | Regional LAN 10.50.0.0/16
+note Ticket: the tunnel is down; source, destination, addressing and the route are wrong.`;
+LAB_DIAGRAMS[104] = `
+dev R8 router @450,215 | R8 (boundary router)
+stub R8 Gi0/0 .1 cloud @150,215 | EIGRP side 192.168.1.0/24
+stub R8 Gi0/1 .1 cloud @750,215 | OSPF side 192.168.2.0/24 (router-id 8.8.8.8)
+badge R8 Gi0/0 | EIGRP AS 100
+badge R8 Gi0/1 | OSPF 1 Area 0
+note Ticket: routes are not flowing in either direction between the two domains.`;
+LAB_DIAGRAMS[105] = `
+dev SW1 switch @120,215 | SW1
+dev R9 router @420,215 | R9
+link SW1 - - R9 Gi0/0 ~trunk | Trunk (subinterfaces .10 and .20)
+stub SW1 - - lan #10 @120,70 | VLAN 10 192.168.10.0/24 (NATed)
+stub SW1 - - lan #20 @120,375 | VLAN 20 192.168.20.0/24
+stub R9 Gi0/1 .1 isp @760,215 | ISP 203.0.113.8/30
+badge R9 Gi0/1 | NAT outside
+note Ticket: ten problems across the trunk, NAT, OSPF and security (router-id 1.1.1.1).`;
+LAB_DIAGRAMS[106] = `
+dev BR1 router | BR1
+stub BR1 Gi0/0 .1 lan | LAN 192.168.10.0/24
+stub BR1 Gi0/1 .2 isp | ISP 203.0.113.1 (default route)
+note First-day build: identity, security basics, both interfaces, a default route, and saving.`;
+LAB_DIAGRAMS[107] = `
+dev OFFICE1 router | OFFICE1 (DHCP server)
+stub OFFICE1 Gi0/0 .1 lan | LAN 192.168.50.0/24
+stub OFFICE1 Gi0/0 - router | Upstream switch 192.168.50.254 (route to 10.10.0.0/16)
+stub OFFICE1 Gi0/1 .2 isp | ISP 198.51.100.1 (default route)
+note Excluded: .1-.20 and .254. Pool OFFICE_LAN: gateway .1, DNS 8.8.8.8.`;
+LAB_DIAGRAMS[108] = `
+dev ROAS1 router @530,215 | ROAS1
+dev SW1 switch @240,215 | SW1
+link ROAS1 Gi0/0 - SW1 Gi0/1 ~trunk | 802.1Q trunk
+stub SW1 Fa0/1 - lan #10 @240,60 | VLAN 10 192.168.10.0/24 (pool VLAN10)
+stub SW1 Fa0/2 - lan #20 @240,375 | VLAN 20 192.168.20.0/24 (pool VLAN20)
+stub ROAS1 Gi0/1 .2 isp @800,215 | ISP 203.0.113.1 (default route)
+note Subinterfaces Gi0/0.10 and Gi0/0.20 are the gateways (.1) and the DHCP servers.`;
+LAB_DIAGRAMS[109] = `
+dev DIST1 router | DIST1 (router-id 1.1.1.1)
+stub DIST1 Gi0/0 .1 lan | LAN A 192.168.1.0/24
+stub DIST1 Gi0/1 .1 lan | LAN B 192.168.2.0/24
+stub DIST1 Gi0/2 .1 server | Server subnet 10.0.0.0/24: DHCP server 10.0.0.5
+badge DIST1 Gi0/0 | helper + passive
+badge DIST1 Gi0/1 | helper + passive
+note DHCP is relayed to 10.0.0.5. Gi0/0 and Gi0/1 are passive; all three networks are in Area 0.`;
+LAB_DIAGRAMS[110] = `
+dev EDGE1 router | EDGE1
+stub EDGE1 Gi0/0 .1 lan | LAN 172.16.1.0/24 (DHCP pool LAN)
+stub EDGE1 Gi0/1 .2 isp | ISP 198.51.100.1 (default route)
+stub EDGE1 VTY - pc | Admin PC (SSH only)
+badge EDGE1 Gi0/0 | NAT inside
+badge EDGE1 Gi0/1 | NAT outside
+note PAT with ACL 1, DHCP excluded .1-.9, and SSH with local login.`;
+LAB_DIAGRAMS[111] = `
+dev ACCESS1 switch | ACCESS1
+stub ACCESS1 Fa0/1-2 - pc #10 | SALES VLAN 10
+stub ACCESS1 Fa0/3 - pc #20 | IT VLAN 20
+stub ACCESS1 Gi0/1 - router ~trunk | Uplink trunk
+stub ACCESS1 Vlan1 .5 router | Gateway 192.168.1.1 (management 192.168.1.0/24)
+note Layer 2 switch: management address on Vlan1 and ip default-gateway.`;
+LAB_DIAGRAMS[112] = `
+dev VOICESW switch | VOICESW
+stub VOICESW Fa0/1 - phone #10 | Desk 1: phone + PC
+stub VOICESW Fa0/2 - phone #10 | Desk 2: phone + PC
+stub VOICESW Gi0/1 - switch ~trunk | Trunk: native 99, VLANs 10, 50, 99
+stub VOICESW Fa0/24 - unused | Unused: VLAN 999, shut down
+badge VOICESW Fa0/1 | data 10 + voice 50
+badge VOICESW Fa0/2 | max 2, restrict
+note A phone plus a PC means two MAC addresses, so the port-security maximum is 2.`;
+LAB_DIAGRAMS[113] = `
+dev DSW1 switch @250,215 | DSW1
+dev PEER switch @650,215 | Peer switch
+link DSW1 Fa0/1-2 - PEER - ~bundle | Port-channel1: LACP active, trunk native 99, VLANs 10, 20, 99
+stub DSW1 Gi0/1 - router ~trunk @250,60 | Core uplink: native 99
+stub DSW1 Fa0/10 - pc #10 @250,375 | End-user PC (PortFast + BPDU Guard)
+note Root primary for VLAN 10 and root secondary for VLAN 20, Rapid PVST+.`;
+LAB_DIAGRAMS[114] = `
+dev SECSW1 switch | SECSW1
+stub SECSW1 Gi0/1 - server | Real DHCP server (trusted uplink, CDP off)
+stub SECSW1 Fa0/1 - pc #10 | User PC (port security)
+stub SECSW1 VTY - pc | Admin PC (SSH only)
+badge SECSW1 Gi0/1 | DHCP trust
+note DHCP snooping on VLAN 10; every other port stays untrusted.`;
+LAB_DIAGRAMS[115] = `
+dev DSW2 l3 @250,215 | DSW2 (Layer 3)
+stub DSW2 Vlan10 .2 lan @250,60 | USERS VLAN 10 192.168.10.0/24
+stub DSW2 Vlan20 .2 lan @250,375 | SERVERS VLAN 20 192.168.20.0/24
+stub DSW2 Gi0/1 - switch ~trunk @650,215 | Peer distribution switch: native 99, VLANs 10, 20, 99
+badge DSW2 Vlan10 | HSRP 150
+badge DSW2 Vlan20 | HSRP 90
+note Virtual IP .1 in both VLANs: priority 150 (active) on VLAN 10 and 90 (standby) on VLAN 20. DSW2 is also the DHCP server.`;
+LAB_DIAGRAMS[116] = `
+dev R1 router | R1
+stub R1 Gi0/0 .1 lan | Sales 192.168.100.0/26 (50 hosts)
+stub R1 Gi0/1 .65 lan | Engineering 192.168.100.64/27 (25 hosts)
+stub R1 Gi0/2 .97 lan | Guest 192.168.100.96/28 (10 hosts)
+stub R1 Se0/0/0 .113 router | Branch A 192.168.100.112/30
+stub R1 Se0/0/1 .117 router | Branch B 192.168.100.116/30
+stub R1 - .200 loop | Loopback0 192.168.100.200/32
+note VLSM: largest block first. Hosts needed decide the prefix: 50 -> /26, 25 -> /27, 10 -> /28, point-to-point -> /30.`;
+LAB_DIAGRAMS[117] = `
+dev R1 router @450,300 | R1
+dev R2 router @190,115 | R2
+dev R3 router @710,115 | R3
+link R1 Gi0/0 .1 - R2 - .2 | 10.0.12.0/30
+link R1 Gi0/1 .1 - R3 - .2 | 10.0.13.0/30
+link R2 - - R3 - | Backup path through each other
+stub R2 - - lan @80,250 | 172.16.2.0/24
+stub R3 - - lan @820,250 | 172.16.3.0/24
+stub R1 Gi0/2 .1 lan @270,395 | LAN 192.168.1.0/24
+stub R1 Se0/0/0 .2 isp @640,395 | ISP 203.0.113.1 (default route)
+note Floating backups use administrative distance 150 and only appear if the primary route disappears.`;
+LAB_DIAGRAMS[118] = `
+dev R1 router | R1 (router-id 1.1.1.1)
+stub R1 Gi0/0 .1 router | R2 core link 10.0.0.0/30
+stub R1 Gi0/1 .1 lan | LAN A 192.168.10.0/24 (passive)
+stub R1 Gi0/2 .1 lan | LAN B 192.168.20.0/24 (passive)
+stub R1 - .1 loop | Loopback0 1.1.1.1/32
+badge R1 Gi0/0 | OSPF Area 0
+note Gi0/0: cost 10 and OSPF authentication (key CcnaKey1).`;
+LAB_DIAGRAMS[119] = `
+dev R1 router | R1
+stub R1 Gi0/0 .1 router | R2 10.1.1.0/30
+stub R1 Gi0/1 .1 lan | LAN 192.168.1.0/24
+stub R1 Gi0/2 .1 lan | LAN 192.168.2.0/24
+stub R1 Se0/0/0 .2 isp | ISP 203.0.113.1 (default route)
+badge R1 Gi0/0 | EIGRP AS 100
+note The default route is redistributed into EIGRP; auto-summary is off.`;
+LAB_DIAGRAMS[120] = `
+dev SW1 switch | SW1
+stub SW1 Fa0/1-2 - pc #10 | SALES VLAN 10
+stub SW1 Fa0/3-4 - pc #20 | ENGINEERING VLAN 20
+stub SW1 Fa0/5 - pc #30 | HR VLAN 30
+stub SW1 Fa0/6 - pc #40 | GUEST VLAN 40
+stub SW1 Fa0/7-8 - unused | Unused: VLAN 999, shut down
+stub SW1 Gi0/1 - switch ~trunk | Uplink trunk, native 99
+stub SW1 Vlan100 .5 router | Management 192.168.100.0/24, gateway .1
+note VLANs 99 NATIVE and 100 MGMT exist as well.`;
+LAB_DIAGRAMS[121] = `
+dev CAPSW1 switch | CAPSW1
+stub CAPSW1 Fa0/1-2 - pc #10 | Users VLAN 10 (port security)
+stub CAPSW1 Fa0/3 - phone #10 | PC + phone: VLAN 10, voice 50
+stub CAPSW1 Fa0/4 - server #20 | Server VLAN 20
+stub CAPSW1 Fa0/7-8 - switch ~bundle | Peer switch (Po1, LACP active)
+stub CAPSW1 Fa0/24 - unused | Unused: VLAN 999, shut
+stub CAPSW1 Gi0/1 - router ~trunk | Uplink: native 99, VLANs 10, 20, 50, 99
+stub CAPSW1 Vlan99 .5 router | Management 192.168.99.0/24, gateway .1
+note Management over SSH with local accounts; Rapid PVST+ and root primary for VLAN 10.`;
+LAB_DIAGRAMS[122] = `
+dev SW1 switch @260,215 | SW1
+dev R1 router @560,215 | RTR1
+link SW1 Gi0/1 - R1 Gi0/0 ~trunk | 802.1Q trunk, native VLAN 99 (Gi0/0.99)
+stub SW1 Fa0/1 - lan #10 @90,70 | SALES VLAN 10 192.168.10.0/24
+stub SW1 Fa0/2 - lan #20 @90,215 | ENGINEERING VLAN 20 192.168.20.0/24
+stub SW1 Fa0/3 - lan #30 @90,360 | GUEST VLAN 30 192.168.30.0/24
+stub R1 Gi0/1 .2 isp @810,215 | ISP 203.0.113.1 (default route)
+note Gateways are the .1 of each VLAN. Local DHCP pools; guest uses DNS 1.1.1.1.`;
+LAB_DIAGRAMS[123] = `
+dev DHCP1 router | DHCP1 (DHCP server)
+stub DHCP1 Gi0/0 .1 lan | SALES 192.168.10.0/24 (.1-.20 and .250 excluded)
+stub DHCP1 Gi0/1 .1 lan | ENGINEERING 192.168.20.0/24 (.1-.10 excluded)
+stub DHCP1 Gi0/2 .1 lan | GUEST 192.168.30.0/24 (.1-.10 excluded)
+note Each pool has network, gateway and DNS. SALES and ENGINEERING use 8.8.8.8; GUEST uses 1.1.1.1.`;
+LAB_DIAGRAMS[124] = `
+dev SNOOP1 switch | SNOOP1
+stub SNOOP1 Gi0/1 - server ~trunk | Uplink toward the real DHCP server (trusted)
+stub SNOOP1 Gi0/2 - server ~trunk | Second uplink (trusted)
+stub SNOOP1 Fa0/1 - pc #10 | User PC, VLAN 10
+stub SNOOP1 Fa0/2 - phone #20 | Phone, VLAN 20
+stub SNOOP1 Fa0/3 - pc #30 | Guest, VLAN 30
+badge SNOOP1 Gi0/1 | DHCP trust
+badge SNOOP1 Gi0/2 | DHCP trust
+note Snooping on VLANs 10, 20, 30. User ports: port security max 1, sticky, restrict.`;
+LAB_DIAGRAMS[125] = `
+dev NAT1 router | NAT1
+stub NAT1 Gi0/0 .1 lan | Users 192.168.1.0/24 (PAT)
+stub NAT1 Gi0/1 .1 server | DMZ 172.16.1.0/24: web .10, mail .20, ftp .30
+stub NAT1 Gi0/2 .2 isp | ISP 203.0.113.1 (default route)
+badge NAT1 Gi0/0 | NAT inside
+badge NAT1 Gi0/1 | NAT inside
+badge NAT1 Gi0/2 | NAT outside
+note Static NAT: .10 to 203.0.113.10, .20 to .11, .30 to .12. Users share the Gi0/2 address with overload.`;
+LAB_DIAGRAMS[126] = `
+dev R1 router | R1
+stub R1 Gi0/0 .1 lan | LAN A 192.168.10.0/24 (admin host .5 for VTY)
+stub R1 Gi0/1 .1 lan | LAN B 192.168.20.0/24 (admin .5, rogue .50)
+stub R1 Gi0/2 .1 server | Server LAN 10.0.0.0/24
+stub R1 VTY - pc | Management host 192.168.10.5
+badge R1 Gi0/2 | ACL 10 out
+badge R1 Gi0/0 | ACL 30 out
+badge R1 VTY | ACL 20 in
+note ACL 10: deny host .50, permit host .5, permit LAN A. ACL 30: deny LAN B, permit any. First match wins.`;
+LAB_DIAGRAMS[127] = `
+dev R1 router | R1
+stub R1 Gi0/0 .1 lan | Users 192.168.1.0/24
+stub R1 Gi0/1 .1 server | Servers 10.0.0.0/24: DNS .53, web .10, mail .25
+stub R1 Gi0/2 .2 inet | Internet 198.51.100.0/30
+badge R1 Gi0/0 | ACL 100 in
+badge R1 Gi0/2 | ACL 101 in
+note ACL 100 allows DNS, HTTP, HTTPS, SMTP, ping and blocks Telnet. ACL 101 drops private source addresses.`;
+LAB_DIAGRAMS[128] = `
+dev PSEC1 switch | PSEC1
+stub PSEC1 Fa0/1 - pc #10 | Single-PC desk
+stub PSEC1 Fa0/2 - phone #10 | Desk with phone (voice VLAN 50)
+stub PSEC1 Fa0/3 - lan #10 | Conference room
+stub PSEC1 Fa0/4 - server #10 | Kiosk
+stub PSEC1 Fa0/5-6 - unused | Unused: VLAN 999, shut
+badge PSEC1 Fa0/1 | max 1 sticky shutdown
+badge PSEC1 Fa0/2 | max 2 sticky restrict
+badge PSEC1 Fa0/3 | max 5 protect
+badge PSEC1 Fa0/4 | max 1 shutdown
+note Fa0/1-4 also use PortFast and BPDU Guard.`;
+LAB_DIAGRAMS[129] = `
+dev DS1 switch | DS1
+stub DS1 Fa0/1 - pc #10 | SALES VLAN 10
+stub DS1 Fa0/2 - pc #20 | ENGINEERING VLAN 20
+stub DS1 Fa0/3 - pc #30 | HR VLAN 30
+stub DS1 Fa0/4 - unused | Unused: VLAN 999, shut
+stub DS1 Gi0/1 - router ~trunk | Core uplink
+stub DS1 Gi0/2 - switch ~trunk | Peer distribution switch
+badge DS1 Gi0/1 | Rapid PVST+
+note DS1: root primary for VLANs 10 and 20, root secondary for VLAN 30. PortFast + BPDU Guard on Fa0/1-3.`;
+LAB_DIAGRAMS[130] = `
+dev ECH1 switch @450,215 | ECH1
+dev DSW switch @150,90 | Distribution switch
+dev OLD switch @750,215 | Legacy switch
+link ECH1 Fa0/1-2 - DSW - ~bundle | Po1: LACP active, trunk native 99, VLANs 10, 20, 30, 99
+link ECH1 Fa0/5-6 - OLD - ~bundle | Po3: mode on (no LACP), trunk VLANs 10 and 30
+stub ECH1 Fa0/3-4 - server #20 ~bundle @150,350 | Server (Po2: LACP passive, access VLAN 20)
+note Pick the negotiation mode to match the other end: active/passive for LACP, on for a static bundle.`;
+LAB_DIAGRAMS[131] = `
+dev HARD1 router | HARD1
+stub HARD1 VTY - lan | Management 10.10.10.0/24
+stub HARD1 VTY - pc | Jump host 10.10.20.5
+stub HARD1 - - server | NTP 192.0.2.123
+stub HARD1 - - server | Syslog 10.10.10.50
+badge HARD1 VTY | ACL 10 in
+note Users admin (privilege 15) and operator (privilege 1); SSH version 2 with local login and AAA.`;
+LAB_DIAGRAMS[132] = `
+dev SVC1 router | SVC1
+stub SVC1 Gi0/0 .1 server | Servers 10.10.10.0/24: DHCP .5, syslog .50 and .51
+stub SVC1 Gi0/1 .1 lan | Users 10.10.20.0/24 (less trusted)
+stub SVC1 - - server | NTP 192.0.2.123 and 192.0.2.124
+badge SVC1 Gi0/1 | helper 10.10.10.5
+badge SVC1 Gi0/1 | CDP off
+note DHCP is relayed to 10.10.10.5; time and logs come from the servers.`;
+LAB_DIAGRAMS[133] = `
+dev R1 router | R1 (OSPFv3 router-id 1.1.1.1)
+stub R1 Gi0/0 ::1 lan | LAN 2001:db8:acad:1::/64 (also IPv4 192.168.1.0/24)
+stub R1 Gi0/1 ::1 lan | LAN 2001:db8:acad:2::/64
+stub R1 Se0/0/0 ::1 router | Next hop 2001:db8:acad:100::2 (::/0 and 2001:db8:acad:10::/64)
+stub R1 - - loop | Loopback0 2001:db8:acad:ff::1/128
+badge R1 Gi0/0 | OSPFv3
+badge R1 Gi0/1 | OSPFv3
+note OSPFv3 is enabled on each interface (ipv6 ospf 1 area 0), not with network statements.`;
+LAB_DIAGRAMS[134] = `
+dev R1 router | R1
+stub R1 Gi0/0 .2 lan | LAN A 192.168.10.0/24 (VIP .1, priority 110, preempt)
+stub R1 Gi0/1 .2 lan | LAN B 192.168.20.0/24 (VIP .1, priority 90)
+stub R1 Gi0/2 .1 router | Uplink 10.0.0.0/30 (next hop 10.0.0.2)
+badge R1 Gi0/0 | HSRP 10 active
+badge R1 Gi0/1 | HSRP 20 standby
+badge R1 Gi0/2 | tracked
+note R1 is active for LAN A and standby for LAN B; losing the uplink lowers its LAN A priority.`;
+LAB_DIAGRAMS[135] = `
+dev SW1 switch @240,215 | SW1
+dev BR1 router @540,215 | BR1
+link SW1 Gi0/1 - BR1 Gi0/0 ~trunk | 802.1Q trunk (Gi0/0.10 and Gi0/0.20)
+stub SW1 Fa0/1 - lan #10 @90,80 | SALES VLAN 10 192.168.10.0/24
+stub SW1 Fa0/2 - lan #20 @90,350 | ENGINEERING VLAN 20 192.168.20.0/24
+stub BR1 Gi0/1 .2 isp @810,215 | ISP 203.0.113.1 (default route)
+badge BR1 Gi0/1 | NAT outside
+note PAT for both VLANs, local DHCP, OSPF (passive on the VLAN subinterfaces), SSH only, NTP and syslog.`;
+LAB_DIAGRAMS[136] = `
+dev R1 router @450,120 | R1 (HQ)
+dev R2 router @190,265 | R2
+dev R3 router @710,265 | R3
+link R1 Gi0/0 .1 - R2 Gi0/0 .2 | 10.0.12.0/30
+link R1 Gi0/1 .1 - R3 Gi0/0 .2 | 10.0.13.0/30
+link R2 Gi0/1 .1 - R3 Gi0/1 .2 | 10.0.23.0/30
+stub R1 Gi0/2 .1 lan @740,70 | LAN 192.168.1.0/24 (Lo0 1.1.1.1)
+stub R2 Gi0/2 .1 lan @70,380 | LAN 192.168.2.0/24 (Lo0 2.2.2.2)
+stub R3 Gi0/2 .1 lan @830,380 | LAN 192.168.3.0/24 (Lo0 3.3.3.3)
+note Click a router to open its console. OSPF process 1, Area 0, router-id = loopback address.`;
+LAB_DIAGRAMS[137] = `
+dev R1 router @190,310 | R1
+dev R2 router @450,120 | R2
+dev R3 router @710,310 | R3
+link R1 Fa0/0 .1 - R3 Fa0/0 .2 | 10.0.13.0/30 FastEthernet, cost 15 both ends
+link R1 Gi0/0 .1 - R2 Gi0/0 .2 | 10.0.12.0/30
+link R2 Gi0/1 .1 - R3 Gi0/1 .2 | 10.0.23.0/30 bandwidth 500000
+stub R1 Gi0/2 .1 lan @70,160 | LAN 192.168.1.0/24
+stub R2 Gi0/2 .1 lan @690,60 | LAN 192.168.2.0/24
+stub R3 Gi0/2 .1 lan @840,170 | LAN 192.168.3.0/24
+note Reference bandwidth 10000 on all three: Gigabit = 10, FastEthernet = 100 (overridden to 15 here).`;
+LAB_DIAGRAMS[138] = `
+dev SEG switch @400,215 | Shared segment 172.16.0.0/24
+dev R1 router @240,110 | R1 (priority 200: DR)
+dev R2 router @240,320 | R2 (priority 100: BDR)
+dev R3 router @560,110 | R3 (priority 0)
+dev R4 router @560,320 | R4 (priority 1)
+link R1 Gi0/0 .1 - SEG - |
+link R2 Gi0/0 .2 - SEG - |
+link R3 Gi0/0 .3 - SEG - |
+link R4 Gi0/0 .4 - SEG - |
+link R3 Gi0/1 .1 - R4 Gi0/1 .2 | 10.0.34.0/30 point-to-point
+stub R1 Gi0/2 .1 lan @90,110 | 192.168.1.0/24
+stub R2 Gi0/2 .1 lan @90,320 | 192.168.2.0/24
+stub R3 Gi0/2 .1 lan @760,110 | 192.168.3.0/24
+stub R4 Gi0/2 .1 lan @760,320 | 192.168.4.0/24
+note Router-ids 1.1.1.1 to 4.4.4.4. DROTHERs stay 2WAY with each other; the R3-R4 link has no DR.`;
+LAB_DIAGRAMS[139] = `
+dev R1 router @170,225 | R1 (edge)
+dev R2 router @450,225 | R2
+dev R3 router @730,225 | R3
+link R1 Gi0/0 .1 - R2 Gi0/0 .2 | 10.1.12.0/30 authentication, key CcnaKey1
+link R2 Gi0/1 .1 - R3 Gi0/0 .2 | 10.1.23.0/30 Hello 5, dead 20
+stub R1 Gi0/2 .1 lan @170,65 | LAN 192.168.1.0/24
+stub R2 Gi0/2 .1 lan @450,65 | LAN 192.168.2.0/24
+stub R3 Gi0/1 .1 lan @730,65 | LAN 192.168.3.0/24
+stub R1 Gi0/1 .2 isp @170,380 | ISP 203.0.113.1 (default route)
+badge R1 Gi0/1 | originate default
+note passive-interface default on every router; only the links toward OSPF neighbors are re-enabled.`;
+LAB_DIAGRAMS[140] = `
+dev SEG switch @330,215 | Shared segment 10.0.0.0/24
+dev R1 router @190,125 | R1 (priority 200: DR)
+dev R2 router @190,320 | R2 (BDR)
+dev R3 router @520,215 | R3 (priority 0)
+dev R4 router @790,215 | R4
+link R1 Gi0/0 .1 - SEG - |
+link R2 Gi0/0 .2 - SEG - |
+link R3 Gi0/0 .3 - SEG - |
+link R3 Gi0/1 .1 - R4 Gi0/0 .2 | 10.0.34.0/30 point-to-point, cost 50
+stub R1 Gi0/1 .2 isp @440,45 | ISP 203.0.113.1 (default route)
+stub R1 Gi0/2 .1 lan @60,125 | LAN 192.168.1.0/24
+stub R2 Gi0/2 .1 lan @60,320 | LAN 192.168.2.0/24
+stub R3 Gi0/2 .1 lan @520,370 | LAN 192.168.3.0/24
+stub R4 Gi0/1 .1 lan @790,370 | LAN 192.168.4.0/24
+note Reference bandwidth 10000 everywhere, passive-interface default, R1 originates the default route.`;
+
 if (typeof module !== 'undefined') { module.exports.LABS = LABS; }
 </script>
     <script>
@@ -5390,10 +6599,40 @@ if (typeof module !== 'undefined') { module.exports.LABS = LABS; }
             }
             renderObjectives([]);
             renderDeviceTabs();
+            document.getElementById('lab-diagram-body').classList.remove('hidden');
+            document.getElementById('lab-diagram-notes').classList.remove('hidden');
+            document.getElementById('diagram-toggle').innerText = 'Hide';
+            renderDiagram();
             updatePrompt();
             document.getElementById('terminal-input').value = '';
             document.getElementById('terminal-input').focus();
         }
+
+        function renderDiagram() {
+            const panel = document.getElementById('lab-diagram-panel');
+            const raw = (typeof LAB_DIAGRAMS !== 'undefined') ? LAB_DIAGRAMS[currentLab.id] : null;
+            if (!raw) { panel.classList.add('hidden'); return; }
+            panel.classList.remove('hidden');
+            const ps = parseTopology(raw);
+            const active = currentLab.devices ? currentDeviceKey : ps.devs[0].id;
+            document.getElementById('lab-diagram-body').innerHTML = topologySvg(ps, { active: active });
+            document.getElementById('lab-diagram-notes').innerHTML = ps.notes.map(n => '<div>' + escapeHtml(n) + '</div>').join('') +
+                (currentLab.devices ? '<div class="diagram-tip">Click a router in the diagram to open its console.</div>' : '');
+            document.getElementById('diagram-hint').innerText = currentLab.isTroubleshooting ? '(the intended design)' : '';
+        }
+
+        function toggleDiagram() {
+            const body = document.getElementById('lab-diagram-body'), notes = document.getElementById('lab-diagram-notes');
+            const hide = !body.classList.contains('hidden');
+            body.classList.toggle('hidden', hide); notes.classList.toggle('hidden', hide);
+            document.getElementById('diagram-toggle').innerText = hide ? 'Show' : 'Hide';
+        }
+
+        document.getElementById('lab-diagram-body').addEventListener('click', e => {
+            if (!currentLab || !currentLab.devices) return;
+            const g = e.target.closest('[data-dev]');
+            if (g && labStates[g.getAttribute('data-dev')]) switchDevice(g.getAttribute('data-dev'));
+        });
 
         function renderDeviceTabs() {
             const bar = document.getElementById('device-tabs');
@@ -5419,6 +6658,7 @@ if (typeof module !== 'undefined') { module.exports.LABS = LABS; }
             body.innerHTML = deviceScroll[key] || '';
             if (!deviceScroll[key]) appendTerminalRaw('Console of ' + key + '. Type commands below.');
             renderDeviceTabs();
+            renderDiagram();
             updatePrompt();
             const input = document.getElementById('terminal-input');
             input.value = '';
